@@ -30,7 +30,7 @@ public class Engine {
     int bpm = 140, swing = 0, bars = 1, volume = 80;
     boolean metro, playing;
     int step, current = -1;
-    static final String[] INSTRUMENTS = {"Piano", "Bell", "Pluck", "Bass"};
+    static final String[] INSTRUMENTS = {"Piano", "Bell", "Pluck", "Bass", "Pad", "Smyczki", "Gitara", "Synth"};
     static final int PITCHES = 25; // C3..C5
     int[][] len = lens[0];
     float[][] noteVel = nvels[0];
@@ -101,6 +101,10 @@ public class Engine {
                     case 0 -> (Math.sin(a) + 0.4 * Math.sin(2 * a) * Math.exp(-t * 3) + 0.2 * Math.sin(3 * a) * Math.exp(-t * 5)) * Math.exp(-t * 2);
                     case 1 -> Math.sin(a + 3 * Math.exp(-t * 2) * Math.sin(3.5 * a)) * Math.exp(-t * 1.8);
                     case 2 -> (Math.sin(a) + Math.sin(2 * a) / 2 + Math.sin(3 * a) / 3 + Math.sin(4 * a) / 4) * Math.exp(-t * 9);
+                    case 4 -> (Math.sin(a) + Math.sin(a * 1.006) + Math.sin(a * 0.994)) / 3 * Math.min(1, t * 2);
+                    case 5 -> (Math.sin(a + 0.3 * Math.sin(2 * Math.PI * 5 * t)) + Math.sin(2 * a) / 2 + Math.sin(3 * a) / 3) * 0.7 * Math.min(1, t * 6);
+                    case 6 -> (Math.sin(a) + Math.sin(2 * a) * Math.exp(-t * 4) + Math.sin(3 * a) * Math.exp(-t * 7) + Math.sin(5 * a) * Math.exp(-t * 12) / 2) * 0.6 * Math.exp(-t * 3);
+                    case 7 -> (2 * ((f * t) % 1) - 1) * 0.6 * Math.exp(-t * 1.5);
                     default -> Math.tanh(2 * Math.sin(a)) * Math.exp(-t * 0.8);
                 };
                 out[i] = (float) (s * 0.35 * Math.min(1, i / 100.0) * Math.min(1, (out.length - i) / 500.0));
@@ -403,6 +407,20 @@ public class Engine {
         }
     }
 
+    int slot = 1;
+
+    private Path projectFile() {
+        return dir.resolve("projects").resolve(slot == 1 ? "autosave.properties" : "projekt-" + slot + ".properties");
+    }
+
+    synchronized void switchSlot(int next) {
+        if (next == slot) return;
+        save();
+        stop();
+        slot = next;
+        load();
+    }
+
     synchronized void save() {
         patBars[pat] = bars;
         Properties p = new Properties();
@@ -433,7 +451,7 @@ public class Engine {
         }
         try {
             Files.createDirectories(dir.resolve("projects"));
-            try (Writer w = Files.newBufferedWriter(dir.resolve("projects/autosave.properties"))) {
+            try (Writer w = Files.newBufferedWriter(projectFile())) {
                 p.store(w, "MineBeats");
             }
         } catch (IOException e) {
@@ -442,7 +460,7 @@ public class Engine {
     }
 
     synchronized void load() {
-        Path file = dir.resolve("projects/autosave.properties");
+        Path file = projectFile();
         if (!Files.exists(file)) return;
         try (Reader r = Files.newBufferedReader(file)) {
             Properties p = new Properties();
@@ -459,6 +477,7 @@ public class Engine {
                     String[] v = p.getProperty(key + "track" + t).split(",");
                     for (int i = 0; i < 64; i++) vels[n][t][i] = Float.parseFloat(v[i]);
                 }
+                for (int[] row : lens[n]) Arrays.fill(row, 0);
                 for (String note : p.getProperty(key + "notes", "").split(";")) {
                     if (note.isEmpty()) continue;
                     String[] v = note.split(":");
@@ -467,6 +486,10 @@ public class Engine {
                     nvels[n][k][at] = Float.parseFloat(v[3]);
                 }
             }
+            pat = 0;
+            vel = vels[0];
+            len = lens[0];
+            noteVel = nvels[0];
             bars = patBars[0];
             for (int n = 0; n < PATTERNS; n++) {
                 String[] v = p.getProperty("song" + n, "").split(",");
