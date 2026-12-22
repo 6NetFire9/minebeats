@@ -51,24 +51,26 @@ public class Engine {
     Engine(Path dir) {
         this.dir = dir;
         for (int c = 0; c < CH; c++) mix[c] = new float[] {0.8f, 0.5f, 1f, 0f, 0f, 0f};
-        for (int i = 0; i < 6; i++) sounds[i] = synth(i);
+        for (int i = 0; i < 6; i++) sounds[i] = synth(i, 0);
         click = new float[1000];
         for (int i = 0; i < click.length; i++)
             click[i] = (float) (Math.sin(i * 2 * Math.PI * 1500 / SR) * (1 - i / 1000.0) * 0.4);
     }
 
-    private static float[] synth(int type) {
+    private static float[] synth(int type, int variant) {
+        double pm = 1 + 0.06 * ((variant + 1) / 2) * (variant % 2 == 0 ? -1 : 1);
+        double dm = variant == 0 ? 1 : 0.6 + 0.2 * (variant % 5);
         double[] length = {0.4, 0.25, 0.3, 0.08, 0.4, 1.2};
-        float[] out = new float[(int) (length[type] * SR)];
-        Random r = new Random(type);
+        float[] out = new float[(int) (length[type] * SR / Math.min(1, dm))];
+        Random r = new Random(type + variant * 10);
         double phase = 0, last = 0;
         for (int i = 0; i < out.length; i++) {
-            double t = i / (double) SR;
+            double t = i / (double) SR * dm;
             double n = r.nextDouble() * 2 - 1;
             double high = (n - last) * 0.5;
             last = n;
             double f = type == 0 ? 48 + 130 * Math.exp(-t * 35) : type == 5 ? 55 + 60 * Math.exp(-t * 30) : 190;
-            phase += 2 * Math.PI * f / SR;
+            phase += 2 * Math.PI * f * pm / SR;
             double s;
             switch (type) {
                 case 0 -> s = Math.sin(phase) * Math.exp(-t * 9);
@@ -217,6 +219,76 @@ public class Engine {
         thread.start();
     }
 
+    final String[] soundName = {"0", "0", "0", "0", "0", "0"};
+
+    /** "0".."9" to brzmienia syntezowane, reszta to pliki z musicstudio/imports. */
+    private List<String> library() {
+        List<String> names = new ArrayList<>();
+        for (int v = 0; v < 10; v++) names.add(String.valueOf(v));
+        try {
+            Path folder = dir.resolve("imports");
+            Files.createDirectories(folder);
+            try (DirectoryStream<Path> files = Files.newDirectoryStream(folder, "*.{wav,WAV}")) {
+                for (Path f : files) names.add(f.getFileName().toString());
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+        return names;
+    }
+
+    synchronized String setSound(int t, String name) {
+        try {
+            sounds[t] = name.length() == 1 ? synth(t, Integer.parseInt(name)) : readWav(dir.resolve("imports").resolve(name));
+            soundName[t] = name;
+            return NAMES[t] + ": " + (name.length() == 1 ? "brzmienie " + (Integer.parseInt(name) + 1) : name);
+        } catch (IOException | UnsupportedAudioFileException | RuntimeException e) {
+            return "Nie da sie wczytac " + name;
+        }
+    }
+
+    synchronized String nextSound(int t) {
+        List<String> all = library();
+        String result = setSound(t, all.get((all.indexOf(soundName[t]) + 1) % all.size()));
+        preview(t);
+        return result;
+    }
+
+    private static float[] readWav(Path file) throws IOException, UnsupportedAudioFileException {
+        AudioFormat target = new AudioFormat(SR, 16, 1, true, false);
+        try (AudioInputStream in = AudioSystem.getAudioInputStream(file.toFile());
+             AudioInputStream converted = AudioSystem.getAudioInputStream(target, in)) {
+            byte[] b = converted.readNBytes(SR * 2 * 10);
+            float[] out = new float[Math.max(1, b.length / 2)];
+            for (int i = 0; i < b.length / 2; i++)
+                out[i] = (short) ((b[i * 2] & 255) | (b[i * 2 + 1] << 8)) / 32768f;
+            return out;
+        }
+    }
+
+    static final String[] STYLES = {"Trap", "Drill", "Boom Bap", "House", "Techno", "Lo-Fi", "Phonk", "Ambient"};
+    private static final int[] TEMPO = {140, 142, 90, 124, 132, 78, 130, 70};
+    // kick, snare, clap, hat, open hat, 808
+    private static final String[][] BEATS = {
+        {"x......x..x.....", "................", "........x.......", "x.x.x.x.x.x.xxxx", "................", "x......x..x....."},
+        {"x.........x.....", "........x.....x.", "................", "x..x..x.x..x..x.", "................", "x.....x...x..x.."},
+        {"x......x.xx.....", "....x.......x...", "................", "x.o.x.o.x.o.x.o.", "................", "................"},
+        {"x...x...x...x...", "................", "....x.......x...", "................", "..x...x...x...x.", "................"},
+        {"x...x...x...x...", "................", "............x...", "ooxoooxoooxoooxo", "..x.......x.....", "................"},
+        {"x......x..x.....", "....x.......x..o", "................", "o.x.o.x.o.x.o.x.", "................", "................"},
+        {"x..x..x.x..x....", "................", "....x.......x...", "x.x.x.x.x.x.x.x.", "......x.......x.", "x..x..x.x..x...."},
+        {"x...............", "................", "........o.......", "....o.......o...", "..............o.", "x..............."}
+    };
+
+    synchronized void preset(int style) {
+        bpm = TEMPO[style];
+        for (int t = 0; t < 6; t++)
+            for (int i = 0; i < 64; i++) {
+                char c = BEATS[style][t].charAt(i % 16);
+                vel[t][i] = c == 'x' ? 0.8f : c == 'o' ? 0.4f : 0;
+            }
+    }
+
     synchronized void select(int n) {
         patBars[pat] = bars;
         pat = n;
@@ -299,6 +371,7 @@ public class Engine {
             copy.patBars[n] = patBars[n];
             copy.arr[n] = arr[n].clone();
         }
+        for (int t = 0; t < 6; t++) copy.sounds[t] = sounds[t];
         copy.songMode = songMode;
         copy.bars = bars;
         copy.select(pat);
@@ -335,6 +408,7 @@ public class Engine {
         Properties p = new Properties();
         p.setProperty("settings", bpm + "," + swing + "," + bars + "," + volume);
         p.setProperty("instrument", String.valueOf(instrument));
+        for (int t = 0; t < 6; t++) p.setProperty("sound" + t, soundName[t]);
         for (int n = 0; n < PATTERNS; n++) {
             String key = "p" + n + ".";
             p.setProperty(key + "bars", String.valueOf(patBars[n]));
@@ -376,6 +450,7 @@ public class Engine {
             String[] s = p.getProperty("settings").split(",");
             bpm = Integer.parseInt(s[0]); swing = Integer.parseInt(s[1]); volume = Integer.parseInt(s[3]);
             instrument = Integer.parseInt(p.getProperty("instrument", "0"));
+            for (int t = 0; t < 6; t++) setSound(t, p.getProperty("sound" + t, "0"));
             boolean old = !p.containsKey("p0.bars");
             for (int n = 0; n < (old ? 1 : PATTERNS); n++) {
                 String key = old ? "" : "p" + n + ".";

@@ -10,13 +10,13 @@ public class StudioScreen extends Screen {
     private static final int[] COLORS = {0xFFFF5C6C, 0xFFFFA94D, 0xFFFFE066, 0xFF51CF66, 0xFF22B8CF, 0xFFB197FC};
     private final Engine engine;
     private int page;
-    private int view, mouseX, mouseY, songPage;
+    private int view, mouseX, mouseY, songPage, style;
     private record Slider(int x, int y, int w, int h, float[] values, int index) { }
     private final List<Slider> sliders = new ArrayList<>();
     private Slider active;
     private int dragPitch = -1, dragStart, dragOffset;
     private boolean resizing;
-    private String status = "LPM: krok | scroll: velocity | spacja: play";
+    private String status = "LPM: krok | scroll: velocity | PPM na nazwie: inne brzmienie";
 
     private record Button(int x, int y, int w, Runnable action) { }
     private final List<Button> buttons = new ArrayList<>();
@@ -113,6 +113,11 @@ public class StudioScreen extends Screen {
                 if (mouseX >= sx && mouseX < sx + c && mouseY >= y && mouseY < y + 20) g.renderOutline(sx, y, c - 2, 18, 0xFFFFFFFF);
             }
         }
+        int nx = button(g, 6, 201, "Styl: " + Engine.STYLES[style], false, () -> style = (style + 1) % Engine.STYLES.length);
+        button(g, nx, 201, "Wczytaj beat (nadpisze bebny)", false, () -> {
+            engine.preset(style);
+            status = "Wczytano " + Engine.STYLES[style];
+        });
         g.drawString(font, status, 6, height - 10, 0xFFADB5BD, false);
     }
 
@@ -276,6 +281,10 @@ public class StudioScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mx, double my, int mouse) {
+        if (view == 0 && mouse == 1 && mx < 62 && trackAt(my) >= 0) {
+            status = engine.nextSound(trackAt(my));
+            return true;
+        }
         for (Button b : buttons) {
             if (mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + 14) {
                 b.action.run();
