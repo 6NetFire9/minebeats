@@ -36,7 +36,7 @@ public class StudioScreen extends Screen {
 
     private int button(GuiGraphics g, int x, int y, String text, boolean on, Runnable action) {
         int w = font.width(text) + 8;
-        g.fill(x, y, x + w, y + sh - 2, on ? 0xFF12B886 : mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + sh - 2 ? 0xFF4C566A : 0xFF343A46);
+        g.fill(x, y, x + w, y + 14, on ? 0xFF12B886 : mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + 14 ? 0xFF4C566A : 0xFF343A46);
         g.drawString(font, text, x + 4, y + 3, 0xFFFFFFFF, false);
         buttons.add(new Button(x, y, w, action));
         return x + w + 3;
@@ -299,7 +299,7 @@ public class StudioScreen extends Screen {
             return true;
         }
         for (Button b : buttons) {
-            if (mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + sh - 2) {
+            if (mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + 14) {
                 b.action.run();
                 return true;
             }
