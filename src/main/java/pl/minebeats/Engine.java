@@ -331,6 +331,14 @@ public class Engine {
         return out;
     }
 
+    /** Krok edytowanego patternu, ktory teraz gra, albo -1. */
+    synchronized int localStep() {
+        if (current < 0) return -1;
+        for (int[] h : active(current))
+            if (h[0] == pat) return h[1];
+        return -1;
+    }
+
     synchronized String exportMidi() {
         try {
             Sequence seq = new Sequence(Sequence.PPQ, 96);
