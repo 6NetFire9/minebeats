@@ -3,6 +3,6 @@ loaderVersion="[47,)"
 license="All Rights Reserved"
 [[mods]]
 modId="minebeats"
-version="0.7.0"
+version="0.9.0"
 displayName="MineBeats"
 description="Your studio. Your world. Your sound."

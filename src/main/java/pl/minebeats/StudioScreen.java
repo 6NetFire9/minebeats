@@ -8,8 +8,8 @@ import net.minecraft.network.chat.Component;
 
 public class StudioScreen extends Screen {
     private static final int[] COLORS = {0xFFFF5C7A, 0xFFFF9F43, 0xFFFFD93D, 0xFF4ADE80, 0xFF22D3EE, 0xFFA78BFA, 0xFF2DD4BF, 0xFFF472B6};
-    private static final int BG = 0xFF0D0F14, PANEL = 0xFF171A23, RAISED = 0xFF262B38, HOVER = 0xFF363D4F,
-            TEXT = 0xFFF1F5F9, MUTED = 0xFF8B95A9, ACCENT = 0xFF2DD4BF;
+    private static final int BG = 0xFF1E272D, PANEL = 0xFF2B363D, RAISED = 0xFF46545C, HOVER = 0xFF5C6D77,
+            TEXT = 0xFFF1F5F9, MUTED = 0xFF8B95A9, ACCENT = 0xFFFF9D2E;
     private static final int GX = 96, TOP = 100;
 
     private record Button(int x, int y, int w, int h, Runnable action) { }
@@ -21,7 +21,8 @@ public class StudioScreen extends Screen {
     private Slider active;
     private int view, page, songPage, style, mouseX, mouseY;
     private int dragPitch = -1, dragStart, dragOffset;
-    private boolean resizing;
+    private boolean resizing, help;
+    private int paint = -1;
     private String status = "Witaj w MineBeats";
 
     StudioScreen(Engine engine) {
@@ -100,9 +101,29 @@ public class StudioScreen extends Screen {
             drawSong(g);
             hint = "Klik: 1 takt | scroll: dalej";
         }
+        if (width >= 480) drawScope(g, width - 134, 5);
+        button(g, width - 20, 5, "?", help ? ACCENT : 0, () -> help = !help);
+        if (help) drawHelp(g);
         text(g, status, 6, height - 12, ACCENT);
         if (font.width(status) + font.width(hint) + 24 < width)
             text(g, hint, width - 6 - font.width(hint), height - 12, MUTED);
+    }
+
+    private void drawScope(GuiGraphics g, int x, int y) {
+        box(g, x, y, 108, 16, 0xFF0C1114);
+        for (int i = 0; i < 104; i++) {
+            int h = Math.round(7 * Math.max(-1, Math.min(1, engine.scope[i])));
+            g.fill(x + 2 + i, y + 8 - Math.max(0, h), x + 3 + i, y + 9 - Math.min(0, h), 0xFF7CFFB2);
+        }
+    }
+
+    private void drawHelp(GuiGraphics g) {
+        String[] lines = {"SKRÓTY", "Spacja - play / pauza", "Ctrl+Z - cofnij", "Ctrl+C / Ctrl+V - kopiuj pattern",
+                "LPM + ciągnij - maluj kroki", "PPM + ciągnij - kasuj", "PPM na nazwie - inne brzmienie",
+                "Scroll - siła uderzenia", "Kliknij, aby zamknąć"};
+        box(g, width / 2 - 100, height / 2 - 62, 200, 124, 0xF0101619);
+        for (int i = 0; i < lines.length; i++)
+            text(g, lines[i], width / 2 - 90, height / 2 - 54 + i * 12, i == 0 ? ACCENT : TEXT);
     }
 
     private void follow() {
@@ -113,7 +134,7 @@ public class StudioScreen extends Screen {
     }
 
     private void drawHeader(GuiGraphics g) {
-        g.fillGradient(0, 0, width, 78, 0xFF232838, PANEL);
+        g.fillGradient(0, 0, width, 78, 0xFF4A5860, PANEL);
         // logo: blok z equalizerem
         box(g, 6, 5, 16, 16, 0xFF5B8C3E);
         for (int i = 0; i < 4; i++) {
@@ -162,6 +183,7 @@ public class StudioScreen extends Screen {
         if (view == 0) {
             x = button(g, x + 4, 58, Engine.STYLES[style], 0, () -> style = (style + 1) % Engine.STYLES.length);
             x = button(g, x, 58, "Wczytaj", 0, () -> {
+                engine.remember();
                 engine.preset(style);
                 status = "Wczytano styl " + Engine.STYLES[style];
             });
@@ -169,10 +191,13 @@ public class StudioScreen extends Screen {
         if (view == 1)
             x = button(g, x + 4, 58, Engine.INSTRUMENTS[engine.instrument], COLORS[6],
                     () -> engine.instrument = (engine.instrument + 1) % Engine.INSTRUMENTS.length);
+        if (view == 2)
+            button(g, x + 4, 58, "Kompresor", engine.comp ? ACCENT : 0, () -> engine.comp = !engine.comp);
         if (view < 2) button(g, x + 2, 58, "Czyść", 0, this::clearBar);
     }
 
     private void clearBar() {
+        engine.remember();
         for (int i = page * 16; i < page * 16 + 16; i++) {
             if (view == 0) for (float[] track : engine.vel) track[i] = 0;
             else for (int[] row : engine.len) row[i] = 0;
@@ -213,7 +238,7 @@ public class StudioScreen extends Screen {
             for (int i = 0; i < 16; i++) {
                 int x = colX(i), w = colX(i + 1) - x - 2;
                 float v = engine.vel[t][page * 16 + i];
-                box(g, x, y, w, h, over(x, y, w, h) ? HOVER : i / 4 % 2 == 0 ? RAISED : 0xFF1F2330);
+                box(g, x, y, w, h, over(x, y, w, h) ? HOVER : i / 4 % 2 == 0 ? 0xFF55656E : 0xFF6B4A50);
                 if (v > 0) {
                     int top = y + h - Math.max(4, Math.round(h * v));
                     g.fillGradient(x + 1, top, x + w - 1, y + h - 1, COLORS[t], COLORS[t] & 0x99FFFFFF);
@@ -313,6 +338,10 @@ public class StudioScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mx, double my, int mouse) {
+        if (help) {
+            help = false;
+            return true;
+        }
         int col = colAt(mx), track = rowAt(my, 6);
         if (view == 0 && mouse == 1 && mx < GX - 22 && track >= 0) {
             status = engine.nextSound(track);
@@ -332,13 +361,23 @@ public class StudioScreen extends Screen {
             }
         }
         if (view == 0 && col >= 0 && track >= 0) {
-            int at = page * 16 + col;
-            engine.vel[track][at] = engine.vel[track][at] > 0 ? 0 : 0.8f;
+            engine.remember();
+            paint = mouse == 1 || engine.vel[track][page * 16 + col] > 0 ? 0 : 1;
+            paintStep(track, page * 16 + col);
         }
+        if (view == 1 && col >= 0 && pitchAt(my) >= 0) engine.remember();
         if (view == 1) pianoClick(mx, my, mouse);
         int n = rowAt(my, 8);
-        if (view == 3 && col >= 0 && n >= 0) engine.arr[n][songPage * 16 + col] = !engine.arr[n][songPage * 16 + col];
+        if (view == 3 && col >= 0 && n >= 0) {
+            engine.remember();
+            engine.arr[n][songPage * 16 + col] = !engine.arr[n][songPage * 16 + col];
+        }
         return true;
+    }
+
+    private void paintStep(int track, int at) {
+        if (paint == 0) engine.vel[track][at] = 0;
+        else if (engine.vel[track][at] == 0) engine.vel[track][at] = 0.8f;
     }
 
     private void pianoClick(double mx, double my, int mouse) {
@@ -370,7 +409,11 @@ public class StudioScreen extends Screen {
             slide(mx, my);
             return true;
         }
-        int col = colAt(mx), p = pitchAt(my);
+        int col = colAt(mx), p = pitchAt(my), track = rowAt(my, 6);
+        if (view == 0 && paint >= 0) {
+            if (col >= 0 && track >= 0) paintStep(track, page * 16 + col);
+            return true;
+        }
         if (view != 1 || dragPitch < 0 || col < 0) return false;
         int s = page * 16 + col;
         if (resizing) {
@@ -393,6 +436,7 @@ public class StudioScreen extends Screen {
     @Override
     public boolean mouseReleased(double mx, double my, int mouse) {
         dragPitch = -1;
+        paint = -1;
         active = null;
         return super.mouseReleased(mx, my, mouse);
     }
@@ -416,6 +460,12 @@ public class StudioScreen extends Screen {
         if (key == 32) {
             engine.play();
             return true;
+        }
+        if (hasControlDown()) {
+            if (key == 90) status = engine.undo();
+            if (key == 67) status = engine.copyPattern();
+            if (key == 86) status = engine.pastePattern();
+            if (key == 90 || key == 67 || key == 86) return true;
         }
         if (view == 1) {
             int low = "ZSXDCVGBHNJM".indexOf(key), high = "Q2W3ER5T6Y7U".indexOf(key);

@@ -189,8 +189,17 @@ public class Engine {
             }
             frame = (frame + 1) % 100000000;
             float wet = dry + delayed + verb * 0.4f, master = volume / 100f;
-            buf[i] = (float) Math.tanh((left + wet) * master);
-            buf[i + 1] = (float) Math.tanh((right + wet) * master);
+            float l = (left + wet) * master, r = (right + wet) * master;
+            if (comp) {
+                float peak = Math.max(Math.abs(l), Math.abs(r));
+                env = peak > env ? env + (peak - env) * 0.01f : env * 0.9997f;
+                float gain = 1.3f * (env > 0.4f ? (0.4f + (env - 0.4f) * 0.3f) / env : 1);
+                l *= gain;
+                r *= gain;
+            }
+            buf[i] = (float) Math.tanh(l);
+            buf[i + 1] = (float) Math.tanh(r);
+            if (++scopeTick % 16 == 0) scope[scopeTick / 16 % scope.length] = (buf[i] + buf[i + 1]) / 2;
         }
     }
 
@@ -283,6 +292,60 @@ public class Engine {
         {"x..x..x.x..x....", "................", "....x.......x...", "x.x.x.x.x.x.x.x.", "......x.......x.", "x..x..x.x..x...."},
         {"x...............", "................", "........o.......", "....o.......o...", "..............o.", "x..............."}
     };
+
+    boolean comp;
+    private float env;
+    final float[] scope = new float[128];
+    private int scopeTick;
+
+    private record Snap(int pat, int bars, float[][] vel, int[][] len, float[][] noteVel, boolean[][] arr) { }
+    private final Deque<Snap> history = new ArrayDeque<>();
+    private Snap clip;
+
+    private Snap snap() {
+        float[][] v = new float[6][], nv = new float[PITCHES][];
+        int[][] l = new int[PITCHES][];
+        boolean[][] a = new boolean[PATTERNS][];
+        for (int i = 0; i < 6; i++) v[i] = vel[i].clone();
+        for (int i = 0; i < PITCHES; i++) { l[i] = len[i].clone(); nv[i] = noteVel[i].clone(); }
+        for (int i = 0; i < PATTERNS; i++) a[i] = arr[i].clone();
+        return new Snap(pat, bars, v, l, nv, a);
+    }
+
+    private void apply(Snap s) {
+        bars = s.bars;
+        for (int i = 0; i < 6; i++) System.arraycopy(s.vel[i], 0, vel[i], 0, 64);
+        for (int i = 0; i < PITCHES; i++) {
+            System.arraycopy(s.len[i], 0, len[i], 0, 64);
+            System.arraycopy(s.noteVel[i], 0, noteVel[i], 0, 64);
+        }
+    }
+
+    synchronized void remember() {
+        history.push(snap());
+        if (history.size() > 60) history.removeLast();
+    }
+
+    synchronized String undo() {
+        Snap s = history.poll();
+        if (s == null) return "Nie ma czego cofnąć";
+        select(s.pat);
+        apply(s);
+        for (int i = 0; i < PATTERNS; i++) System.arraycopy(s.arr[i], 0, arr[i], 0, SONG);
+        return "Cofnięto";
+    }
+
+    synchronized String copyPattern() {
+        clip = snap();
+        return "Skopiowano pattern " + (char) ('A' + pat);
+    }
+
+    synchronized String pastePattern() {
+        if (clip == null) return "Najpierw skopiuj (Ctrl+C)";
+        remember();
+        apply(clip);
+        return "Wklejono do patternu " + (char) ('A' + pat);
+    }
 
     synchronized void preset(int style) {
         bpm = TEMPO[style];
@@ -385,6 +448,7 @@ public class Engine {
         }
         for (int t = 0; t < 6; t++) copy.sounds[t] = sounds[t];
         copy.songMode = songMode;
+        copy.comp = comp;
         copy.bars = bars;
         copy.select(pat);
         for (int c = 0; c < CH; c++) {
@@ -434,6 +498,7 @@ public class Engine {
         Properties p = new Properties();
         p.setProperty("settings", bpm + "," + swing + "," + bars + "," + volume);
         p.setProperty("instrument", String.valueOf(instrument));
+        p.setProperty("comp", String.valueOf(comp));
         for (int t = 0; t < 6; t++) p.setProperty("sound" + t, soundName[t]);
         for (int n = 0; n < PATTERNS; n++) {
             String key = "p" + n + ".";
@@ -477,6 +542,8 @@ public class Engine {
             bpm = Integer.parseInt(s[0]); swing = Integer.parseInt(s[1]); volume = Integer.parseInt(s[3]);
             instrument = Integer.parseInt(p.getProperty("instrument", "0"));
             for (int t = 0; t < 6; t++) setSound(t, p.getProperty("sound" + t, "0"));
+            comp = Boolean.parseBoolean(p.getProperty("comp", "false"));
+            history.clear();
             boolean old = !p.containsKey("p0.bars");
             for (int n = 0; n < (old ? 1 : PATTERNS); n++) {
                 String key = old ? "" : "p" + n + ".";
