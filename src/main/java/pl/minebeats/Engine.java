@@ -9,24 +9,29 @@ import javax.sound.sampled.*;
 /** Silnik audio: osobny watek, timing liczony w probkach (niezalezny od FPS i tickow). */
 public class Engine {
     static final int SR = 44100;
-    static final String[] NAMES = {"Kick", "Snare", "Clap", "Hi-Hat", "Open Hat", "808"};
+    static final String[] NAMES = {"Kick", "Snare", "Clap", "Hi-Hat", "Open Hat", "808", "Perc", "Rim", "Riser", "Downlift", "Impact", "Ambient"};
     static final int PATTERNS = 8, SONG = 64;
-    private final float[][][] vels = new float[PATTERNS][6][64], nvels = new float[PATTERNS][25][64];
+    private final float[][][] vels = new float[PATTERNS][DRUMS][64], nvels = new float[PATTERNS][25][64];
     private final int[][][] lens = new int[PATTERNS][25][64];
     private final int[] patBars = {1, 1, 1, 1, 1, 1, 1, 1};
     final boolean[][] arr = new boolean[PATTERNS][SONG];
     boolean songMode;
     int pat;
     float[][] vel = vels[0];
-    static final int CH = 7; // 6 bebnow + melodia
+    static final int DRUMS = 12, CH = DRUMS + 1; // 6 bebnow + melodia
     final boolean[] mute = new boolean[CH], solo = new boolean[CH];
-    static final String[] PARAMS = {"Vol", "Pan", "Filtr", "Drive", "Delay", "Rev"};
+    static final String[] PARAMS = {"Vol", "Pan", "Filtr", "Drive", "Delay", "Rev", "Bas", "Góra", "Chorus"};
     final float[][] mix = new float[CH][];
     final float[] meter = new float[CH];
     private final float[] bus = new float[CH], low = new float[CH];
     private final float[] echo = new float[SR * 2];
     private final float[][] comb = {new float[1557], new float[1617], new float[1491], new float[1422]};
     private int echoPos, frame;
+    static final String[] LANES = {"Głośność", "Filtr", "Pan", "Reverb", "Delay"};
+    final float[][] auto = new float[5][64];
+    private final float[] eqLow = new float[CH], eqHigh = new float[CH];
+    private final float[][] chorus = new float[CH][2048];
+    private float autoL, autoR;
     int bpm = 140, swing = 0, bars = 1, volume = 80;
     boolean metro, playing;
     int step, current = -1;
@@ -38,7 +43,7 @@ public class Engine {
     private final Map<Integer, float[]> tones = new HashMap<>();
     private double wait;
     private final Path dir;
-    private final float[][] sounds = new float[6][];
+    private final float[][] sounds = new float[DRUMS][];
     private final float[] click;
     private final List<Voice> voices = new ArrayList<>();
 
@@ -50,8 +55,9 @@ public class Engine {
 
     Engine(Path dir) {
         this.dir = dir;
-        for (int c = 0; c < CH; c++) mix[c] = new float[] {0.8f, 0.5f, 1f, 0f, 0f, 0f};
-        for (int i = 0; i < 6; i++) sounds[i] = synth(i, 0);
+        for (int c = 0; c < CH; c++) mix[c] = new float[] {0.8f, 0.5f, 1f, 0f, 0f, 0f, 0.5f, 0.5f, 0f};
+        for (int i = 0; i < DRUMS; i++) sounds[i] = synth(i, 0);
+        for (int l = 0; l < 5; l++) Arrays.fill(auto[l], l < 2 ? 1f : l == 2 ? 0.5f : 0f);
         click = new float[1000];
         for (int i = 0; i < click.length; i++)
             click[i] = (float) (Math.sin(i * 2 * Math.PI * 1500 / SR) * (1 - i / 1000.0) * 0.4);
@@ -60,7 +66,7 @@ public class Engine {
     private static float[] synth(int type, int variant) {
         double pm = 1 + 0.06 * ((variant + 1) / 2) * (variant % 2 == 0 ? -1 : 1);
         double dm = variant == 0 ? 1 : 0.6 + 0.2 * (variant % 5);
-        double[] length = {0.4, 0.25, 0.3, 0.08, 0.4, 1.2};
+        double[] length = {0.4, 0.25, 0.3, 0.08, 0.4, 1.2, 0.2, 0.08, 3, 3, 2, 4};
         float[] out = new float[(int) (length[type] * SR / Math.min(1, dm))];
         Random r = new Random(type + variant * 10);
         double phase = 0, last = 0;
@@ -78,7 +84,13 @@ public class Engine {
                 case 2 -> s = high * (t < 0.03 ? Math.exp(-(t % 0.01) * 300) : Math.exp(-(t - 0.03) * 18));
                 case 3 -> s = high * Math.exp(-t * 60) * 0.7;
                 case 4 -> s = high * Math.exp(-t * 9) * 0.6;
-                default -> s = Math.tanh(Math.sin(phase) * 2.5) * Math.exp(-t * 2.5) * 0.7;
+                case 5 -> s = Math.tanh(Math.sin(phase) * 2.5) * Math.exp(-t * 2.5) * 0.7;
+                case 6 -> s = Math.sin(phase * 1.6) * Math.exp(-t * 20) * 0.7;
+                case 7 -> s = (Math.sin(phase * 9) * 0.5 + high) * Math.exp(-t * 90);
+                case 8 -> s = (high * 0.5 + Math.sin(2 * Math.PI * (200 + 150 * t) * t) * 0.2) * Math.min(1, t / 3);
+                case 9 -> s = (high * 0.4 + Math.sin(2 * Math.PI * (1100 - 160 * t) * t) * 0.25) * Math.max(0, 1 - t / 3);
+                case 10 -> s = (Math.sin(phase * 0.25) + n * Math.exp(-t * 8) * 0.6) * Math.exp(-t * 2) * 0.8;
+                default -> s = (Math.sin(phase * 0.7) * 0.15 + high * 0.12) * Math.sin(Math.PI * Math.min(1, t / 4));
             }
             double fade = Math.min(1, (out.length - i) / 200.0);
             out[i] = (float) (s * fade);
@@ -113,7 +125,7 @@ public class Engine {
         });
     }
 
-    synchronized void previewNote(int pitch) { add(new Voice(tone(pitch), 0.8f, SR / 3), 6); }
+    synchronized void previewNote(int pitch) { add(new Voice(tone(pitch), 0.8f, SR / 3), DRUMS); }
 
     /** Poczatek nuty zajmujacej dany krok albo -1. */
     int noteAt(int pitch, int at) {
@@ -143,11 +155,11 @@ public class Engine {
                     current = step;
                     for (int[] h : active(step)) {
                         int n = h[0], at = h[1];
-                        for (int t = 0; t < 6; t++)
+                        for (int t = 0; t < DRUMS; t++)
                             if (vels[n][t][at] > 0) add(new Voice(sounds[t], vels[n][t][at]), t);
                         for (int p = 0; p < PITCHES; p++)
                             if (lens[n][p][at] > 0)
-                                add(new Voice(tone(p), nvels[n][p][at], (int) (lens[n][p][at] * SR * 15.0 / bpm)), 6);
+                                add(new Voice(tone(p), nvels[n][p][at], (int) (lens[n][p][at] * SR * 15.0 / bpm)), DRUMS);
                     }
                     if (metro && step % 4 == 0) add(new Voice(click, 1f), -1);
                     double s = swing / 200.0;
@@ -166,11 +178,22 @@ public class Engine {
             }
             boolean anySolo = false;
             for (boolean s : solo) anySolo |= s;
+            float[] a = {1, 1, 0.5f, 0, 0};
+            if (songMode && current >= 0) {
+                int b0 = current / 16, b1 = Math.min(63, b0 + 1);
+                for (int l = 0; l < 5; l++) a[l] = auto[l][b0] + (auto[l][b1] - auto[l][b0]) * (current % 16) / 16f;
+            }
             for (int c = 0; c < CH; c++) {
                 float[] m = mix[c];
                 low[c] += m[2] * m[2] * (bus[c] - low[c]);
                 float x = low[c];
                 if (m[3] > 0) x = (float) (Math.tanh(x * (1 + m[3] * 12)) / (1 + m[3]));
+                eqLow[c] += 0.03f * (x - eqLow[c]);
+                eqHigh[c] += 0.35f * (x - eqHigh[c]);
+                x += eqLow[c] * (m[6] * 2 - 1) + (x - eqHigh[c]) * (m[7] * 2 - 1);
+                chorus[c][frame & 2047] = x;
+                if (m[8] > 0)
+                    x += chorus[c][(frame - 660 - (int) (220 * Math.sin(frame * 0.0001 + c))) & 2047] * m[8];
                 x *= mute[c] || (anySolo && !solo[c]) ? 0 : m[0] * 1.25f;
                 meter[c] = Math.max(meter[c] * 0.9997f, Math.abs(x));
                 left += x * Math.min(1, 2 - 2 * m[1]);
@@ -178,6 +201,8 @@ public class Engine {
                 toEcho += x * m[4];
                 toVerb += x * m[5];
             }
+            toEcho += (left + right) * 0.5f * a[4];
+            toVerb += (left + right) * 0.5f * a[3];
             float delayed = echo[(echoPos - (int) (SR * 45.0 / bpm) + echo.length) % echo.length];
             echo[echoPos] = toEcho + delayed * 0.4f;
             echoPos = (echoPos + 1) % echo.length;
@@ -190,6 +215,11 @@ public class Engine {
             frame = (frame + 1) % 100000000;
             float wet = dry + delayed + verb * 0.4f, master = volume / 100f;
             float l = (left + wet) * master, r = (right + wet) * master;
+            float cut = a[1] * a[1];
+            autoL += cut * (l - autoL);
+            autoR += cut * (r - autoR);
+            l = autoL * a[0] * Math.min(1, 2 - 2 * a[2]);
+            r = autoR * a[0] * Math.min(1, 2 * a[2]);
             if (comp) {
                 float peak = Math.max(Math.abs(l), Math.abs(r));
                 env = peak > env ? env + (peak - env) * 0.01f : env * 0.9997f;
@@ -232,7 +262,7 @@ public class Engine {
         thread.start();
     }
 
-    final String[] soundName = {"0", "0", "0", "0", "0", "0"};
+    final String[] soundName = {"0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"};
 
     /** "0".."9" to brzmienia syntezowane, reszta to pliki z musicstudio/imports. */
     private List<String> library() {
@@ -303,10 +333,10 @@ public class Engine {
     private Snap clip;
 
     private Snap snap() {
-        float[][] v = new float[6][], nv = new float[PITCHES][];
+        float[][] v = new float[DRUMS][], nv = new float[PITCHES][];
         int[][] l = new int[PITCHES][];
         boolean[][] a = new boolean[PATTERNS][];
-        for (int i = 0; i < 6; i++) v[i] = vel[i].clone();
+        for (int i = 0; i < DRUMS; i++) v[i] = vel[i].clone();
         for (int i = 0; i < PITCHES; i++) { l[i] = len[i].clone(); nv[i] = noteVel[i].clone(); }
         for (int i = 0; i < PATTERNS; i++) a[i] = arr[i].clone();
         return new Snap(pat, bars, v, l, nv, a);
@@ -314,7 +344,7 @@ public class Engine {
 
     private void apply(Snap s) {
         bars = s.bars;
-        for (int i = 0; i < 6; i++) System.arraycopy(s.vel[i], 0, vel[i], 0, 64);
+        for (int i = 0; i < DRUMS; i++) System.arraycopy(s.vel[i], 0, vel[i], 0, 64);
         for (int i = 0; i < PITCHES; i++) {
             System.arraycopy(s.len[i], 0, len[i], 0, 64);
             System.arraycopy(s.noteVel[i], 0, noteVel[i], 0, 64);
@@ -345,6 +375,16 @@ public class Engine {
         remember();
         apply(clip);
         return "Wklejono do patternu " + (char) ('A' + pat);
+    }
+
+    synchronized void demo() {
+        int[] notes = {12, 15, 19, 15, 8, 12, 15, 12, 3, 7, 10, 7, 10, 14, 17, 14};
+        for (int[] row : len) Arrays.fill(row, 0);
+        for (int i = 0; i < bars * 16; i += 2) {
+            int p = notes[i / 2 % notes.length];
+            len[p][i] = 2;
+            noteVel[p][i] = 0.8f;
+        }
     }
 
     synchronized void preset(int style) {
@@ -408,11 +448,11 @@ public class Engine {
             Track track = seq.createTrack();
             int us = 60000000 / bpm;
             track.add(new MidiEvent(new MetaMessage(0x51, new byte[] {(byte) (us >> 16), (byte) (us >> 8), (byte) us}, 3), 0));
-            int[] drums = {36, 38, 39, 42, 46, 35};
+            int[] drums = {36, 38, 39, 42, 46, 35, 45, 37, 55, 57, 49, 52};
             for (int i = 0; i < total(); i++) {
                 long tick = i * 24L + (i % 2) * (swing * 12 / 100);
                 for (int[] h : active(i)) {
-                    for (int t = 0; t < 6; t++)
+                    for (int t = 0; t < DRUMS; t++)
                         if (vels[h[0]][t][h[1]] > 0) note(track, 9, drums[t], vels[h[0]][t][h[1]], tick, 12);
                     for (int p = 0; p < PITCHES; p++)
                         if (lens[h[0]][p][h[1]] > 0)
@@ -438,7 +478,7 @@ public class Engine {
     synchronized String export() {
         Engine copy = new Engine(dir);
         for (int n = 0; n < PATTERNS; n++) {
-            for (int t = 0; t < 6; t++) copy.vels[n][t] = vels[n][t].clone();
+            for (int t = 0; t < DRUMS; t++) copy.vels[n][t] = vels[n][t].clone();
             for (int p = 0; p < PITCHES; p++) {
                 copy.lens[n][p] = lens[n][p].clone();
                 copy.nvels[n][p] = nvels[n][p].clone();
@@ -446,9 +486,10 @@ public class Engine {
             copy.patBars[n] = patBars[n];
             copy.arr[n] = arr[n].clone();
         }
-        for (int t = 0; t < 6; t++) copy.sounds[t] = sounds[t];
+        for (int t = 0; t < DRUMS; t++) copy.sounds[t] = sounds[t];
         copy.songMode = songMode;
         copy.comp = comp;
+        for (int l = 0; l < 5; l++) copy.auto[l] = auto[l].clone();
         copy.bars = bars;
         copy.select(pat);
         for (int c = 0; c < CH; c++) {
@@ -499,11 +540,16 @@ public class Engine {
         p.setProperty("settings", bpm + "," + swing + "," + bars + "," + volume);
         p.setProperty("instrument", String.valueOf(instrument));
         p.setProperty("comp", String.valueOf(comp));
-        for (int t = 0; t < 6; t++) p.setProperty("sound" + t, soundName[t]);
+        for (int l = 0; l < 5; l++) {
+            StringJoiner j = new StringJoiner(",");
+            for (float v : auto[l]) j.add(String.valueOf(v));
+            p.setProperty("auto" + l, j.toString());
+        }
+        for (int t = 0; t < DRUMS; t++) p.setProperty("sound" + t, soundName[t]);
         for (int n = 0; n < PATTERNS; n++) {
             String key = "p" + n + ".";
             p.setProperty(key + "bars", String.valueOf(patBars[n]));
-            for (int t = 0; t < 6; t++) {
+            for (int t = 0; t < DRUMS; t++) {
                 StringJoiner j = new StringJoiner(",");
                 for (float v : vels[n][t]) j.add(String.valueOf(v));
                 p.setProperty(key + "track" + t, j.toString());
@@ -541,16 +587,21 @@ public class Engine {
             String[] s = p.getProperty("settings").split(",");
             bpm = Integer.parseInt(s[0]); swing = Integer.parseInt(s[1]); volume = Integer.parseInt(s[3]);
             instrument = Integer.parseInt(p.getProperty("instrument", "0"));
-            for (int t = 0; t < 6; t++) setSound(t, p.getProperty("sound" + t, "0"));
+            for (int t = 0; t < DRUMS; t++) setSound(t, p.getProperty("sound" + t, "0"));
             comp = Boolean.parseBoolean(p.getProperty("comp", "false"));
             history.clear();
+            for (int l = 0; l < 5; l++) {
+                String[] v = p.getProperty("auto" + l, "").split(",");
+                for (int i = 0; i < Math.min(64, v.length); i++)
+                    if (!v[i].isEmpty()) auto[l][i] = Float.parseFloat(v[i]);
+            }
             boolean old = !p.containsKey("p0.bars");
             for (int n = 0; n < (old ? 1 : PATTERNS); n++) {
                 String key = old ? "" : "p" + n + ".";
                 patBars[n] = Integer.parseInt(old ? s[2] : p.getProperty(key + "bars"));
-                for (int t = 0; t < 6; t++) {
-                    String[] v = p.getProperty(key + "track" + t).split(",");
-                    for (int i = 0; i < 64; i++) vels[n][t][i] = Float.parseFloat(v[i]);
+                for (int t = 0; t < DRUMS; t++) {
+                    String[] v = p.getProperty(key + "track" + t, "").split(",");
+                    for (int i = 0; i < (v.length < 64 ? 0 : 64); i++) vels[n][t][i] = Float.parseFloat(v[i]);
                 }
                 for (int[] row : lens[n]) Arrays.fill(row, 0);
                 for (String note : p.getProperty(key + "notes", "").split(";")) {
@@ -571,11 +622,14 @@ public class Engine {
                 for (int i = 0; i < Math.min(SONG, v.length); i++) arr[n][i] = v[i].equals("1");
             }
             for (int c = 0; c < CH; c++) {
-                String[] m = p.getProperty("mix" + c, "").split(",");
+                boolean six = !p.containsKey("mix12");
+                if (six && c > 5 && c < DRUMS) continue;
+                String[] m = p.getProperty("mix" + (six && c == DRUMS ? 6 : c), "").split(",");
                 if (m.length < 8) continue;
-                for (int i = 0; i < 6; i++) mix[c][i] = Float.parseFloat(m[i]);
-                mute[c] = Boolean.parseBoolean(m[6]);
-                solo[c] = Boolean.parseBoolean(m[7]);
+                int count = m.length - 2;
+                for (int i = 0; i < count; i++) mix[c][i] = Float.parseFloat(m[i]);
+                mute[c] = Boolean.parseBoolean(m[count]);
+                solo[c] = Boolean.parseBoolean(m[count + 1]);
             }
         } catch (IOException | RuntimeException e) {
             e.printStackTrace();
