@@ -3,13 +3,21 @@ package pl.minebeats;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import javax.sound.midi.*;
 import javax.sound.sampled.*;
 
 /** Silnik audio: osobny watek, timing liczony w probkach (niezalezny od FPS i tickow). */
 public class Engine {
     static final int SR = 44100;
     static final String[] NAMES = {"Kick", "Snare", "Clap", "Hi-Hat", "Open Hat", "808"};
-    final float[][] vel = new float[6][64];
+    static final int PATTERNS = 8, SONG = 64;
+    private final float[][][] vels = new float[PATTERNS][6][64], nvels = new float[PATTERNS][25][64];
+    private final int[][][] lens = new int[PATTERNS][25][64];
+    private final int[] patBars = {1, 1, 1, 1, 1, 1, 1, 1};
+    final boolean[][] arr = new boolean[PATTERNS][SONG];
+    boolean songMode;
+    int pat;
+    float[][] vel = vels[0];
     static final int CH = 7; // 6 bebnow + melodia
     final boolean[] mute = new boolean[CH], solo = new boolean[CH];
     static final String[] PARAMS = {"Vol", "Pan", "Filtr", "Drive", "Delay", "Rev"};
@@ -24,8 +32,8 @@ public class Engine {
     int step, current = -1;
     static final String[] INSTRUMENTS = {"Piano", "Bell", "Pluck", "Bass"};
     static final int PITCHES = 25; // C3..C5
-    final int[][] len = new int[PITCHES][64];
-    final float[][] noteVel = new float[PITCHES][64];
+    int[][] len = lens[0];
+    float[][] noteVel = nvels[0];
     int instrument;
     private final Map<Integer, float[]> tones = new HashMap<>();
     private double wait;
@@ -125,13 +133,16 @@ public class Engine {
         for (int i = 0; i < buf.length; i += 2) {
             if (playing) {
                 if (wait <= 0) {
-                    step %= bars * 16;
+                    step %= total();
                     current = step;
-                    for (int t = 0; t < 6; t++)
-                        if (vel[t][step] > 0) add(new Voice(sounds[t], vel[t][step]), t);
-                    for (int p = 0; p < PITCHES; p++)
-                        if (len[p][step] > 0)
-                            add(new Voice(tone(p), noteVel[p][step], (int) (len[p][step] * SR * 15.0 / bpm)), 6);
+                    for (int[] h : active(step)) {
+                        int n = h[0], at = h[1];
+                        for (int t = 0; t < 6; t++)
+                            if (vels[n][t][at] > 0) add(new Voice(sounds[t], vels[n][t][at]), t);
+                        for (int p = 0; p < PITCHES; p++)
+                            if (lens[n][p][at] > 0)
+                                add(new Voice(tone(p), nvels[n][p][at], (int) (lens[n][p][at] * SR * 15.0 / bpm)), 6);
+                    }
                     if (metro && step % 4 == 0) add(new Voice(click, 1f), -1);
                     double s = swing / 200.0;
                     wait += SR * 15.0 / bpm * (step % 2 == 0 ? 1 + s : 1 - s);
@@ -206,25 +217,100 @@ public class Engine {
         thread.start();
     }
 
+    synchronized void select(int n) {
+        patBars[pat] = bars;
+        pat = n;
+        vel = vels[n];
+        len = lens[n];
+        noteVel = nvels[n];
+        bars = patBars[n];
+    }
+
+    private int barsOf(int n) { return n == pat ? bars : patBars[n]; }
+
+    /** Dlugosc odtwarzanej petli w krokach. */
+    int total() {
+        if (!songMode) return bars * 16;
+        int last = 0;
+        for (boolean[] row : arr)
+            for (int i = 0; i < SONG; i++)
+                if (row[i]) last = Math.max(last, i);
+        return (last + 1) * 16;
+    }
+
+    /** Pary {pattern, krok w patternie} grajace w danym kroku. */
+    private List<int[]> active(int at) {
+        List<int[]> out = new ArrayList<>();
+        if (!songMode) {
+            out.add(new int[] {pat, at});
+            return out;
+        }
+        int bar = at / 16;
+        for (int n = 0; n < PATTERNS; n++) {
+            if (!arr[n][bar]) continue;
+            int first = bar;
+            while (first > 0 && arr[n][first - 1]) first--;
+            out.add(new int[] {n, (bar - first) % barsOf(n) * 16 + at % 16});
+        }
+        return out;
+    }
+
+    synchronized String exportMidi() {
+        try {
+            Sequence seq = new Sequence(Sequence.PPQ, 96);
+            Track track = seq.createTrack();
+            int us = 60000000 / bpm;
+            track.add(new MidiEvent(new MetaMessage(0x51, new byte[] {(byte) (us >> 16), (byte) (us >> 8), (byte) us}, 3), 0));
+            int[] drums = {36, 38, 39, 42, 46, 35};
+            for (int i = 0; i < total(); i++) {
+                long tick = i * 24L + (i % 2) * (swing * 12 / 100);
+                for (int[] h : active(i)) {
+                    for (int t = 0; t < 6; t++)
+                        if (vels[h[0]][t][h[1]] > 0) note(track, 9, drums[t], vels[h[0]][t][h[1]], tick, 12);
+                    for (int p = 0; p < PITCHES; p++)
+                        if (lens[h[0]][p][h[1]] > 0)
+                            note(track, 0, (instrument == 3 ? 36 : 48) + p, nvels[h[0]][p][h[1]], tick, lens[h[0]][p][h[1]] * 24);
+                }
+            }
+            Path out = dir.resolve("exports");
+            Files.createDirectories(out);
+            String name = "beat-" + System.currentTimeMillis() + ".mid";
+            MidiSystem.write(seq, 1, out.resolve(name).toFile());
+            return "Zapisano exports/" + name;
+        } catch (IOException | InvalidMidiDataException e) {
+            return "Blad eksportu: " + e.getMessage();
+        }
+    }
+
+    private static void note(Track track, int ch, int key, float v, long tick, long length) throws InvalidMidiDataException {
+        track.add(new MidiEvent(new ShortMessage(ShortMessage.NOTE_ON, ch, key, Math.max(1, (int) (v * 127))), tick));
+        track.add(new MidiEvent(new ShortMessage(ShortMessage.NOTE_OFF, ch, key, 0), tick + length));
+    }
+
     /** Eksport petli do WAV; zwraca komunikat dla interfejsu. */
     synchronized String export() {
         Engine copy = new Engine(dir);
-        for (int t = 0; t < 6; t++) {
-            copy.vel[t] = vel[t].clone();
+        for (int n = 0; n < PATTERNS; n++) {
+            for (int t = 0; t < 6; t++) copy.vels[n][t] = vels[n][t].clone();
+            for (int p = 0; p < PITCHES; p++) {
+                copy.lens[n][p] = lens[n][p].clone();
+                copy.nvels[n][p] = nvels[n][p].clone();
+            }
+            copy.patBars[n] = patBars[n];
+            copy.arr[n] = arr[n].clone();
         }
+        copy.songMode = songMode;
+        copy.bars = bars;
+        copy.select(pat);
         for (int c = 0; c < CH; c++) {
             copy.mix[c] = mix[c].clone();
             copy.mute[c] = mute[c];
             copy.solo[c] = solo[c];
         }
-        for (int p = 0; p < PITCHES; p++) {
-            copy.len[p] = len[p].clone();
-            copy.noteVel[p] = noteVel[p].clone();
-        }
         copy.instrument = instrument;
-        copy.bpm = bpm; copy.swing = swing; copy.bars = bars; copy.volume = volume;
+        copy.bpm = bpm; copy.swing = swing; copy.volume = volume;
         copy.playing = true;
-        float[] song = new float[(int) Math.round(bars * 16 * SR * 15.0 / bpm) * 2];
+        float[] song = new float[(int) Math.round(total() * SR * 15.0 / bpm) * 2];
         float[] tail = new float[SR * 4];
         copy.render(song);
         copy.playing = false;
@@ -245,24 +331,32 @@ public class Engine {
     }
 
     synchronized void save() {
+        patBars[pat] = bars;
         Properties p = new Properties();
         p.setProperty("settings", bpm + "," + swing + "," + bars + "," + volume);
-        for (int t = 0; t < 6; t++) {
-            StringJoiner j = new StringJoiner(",");
-            for (float v : vel[t]) j.add(String.valueOf(v));
-            p.setProperty("track" + t, j.toString());
+        p.setProperty("instrument", String.valueOf(instrument));
+        for (int n = 0; n < PATTERNS; n++) {
+            String key = "p" + n + ".";
+            p.setProperty(key + "bars", String.valueOf(patBars[n]));
+            for (int t = 0; t < 6; t++) {
+                StringJoiner j = new StringJoiner(",");
+                for (float v : vels[n][t]) j.add(String.valueOf(v));
+                p.setProperty(key + "track" + t, j.toString());
+            }
+            StringJoiner notes = new StringJoiner(";");
+            for (int k = 0; k < PITCHES; k++)
+                for (int s = 0; s < 64; s++)
+                    if (lens[n][k][s] > 0) notes.add(k + ":" + s + ":" + lens[n][k][s] + ":" + nvels[n][k][s]);
+            p.setProperty(key + "notes", notes.toString());
+            StringJoiner song = new StringJoiner(",");
+            for (boolean b : arr[n]) song.add(b ? "1" : "0");
+            p.setProperty("song" + n, song.toString());
         }
         for (int c = 0; c < CH; c++) {
             StringJoiner m = new StringJoiner(",");
             for (float v : mix[c]) m.add(String.valueOf(v));
             p.setProperty("mix" + c, m + "," + mute[c] + "," + solo[c]);
         }
-        StringJoiner notes = new StringJoiner(";");
-        for (int n = 0; n < PITCHES; n++)
-            for (int s = 0; s < 64; s++)
-                if (len[n][s] > 0) notes.add(n + ":" + s + ":" + len[n][s] + ":" + noteVel[n][s]);
-        p.setProperty("notes", notes.toString());
-        p.setProperty("instrument", String.valueOf(instrument));
         try {
             Files.createDirectories(dir.resolve("projects"));
             try (Writer w = Files.newBufferedWriter(dir.resolve("projects/autosave.properties"))) {
@@ -280,11 +374,28 @@ public class Engine {
             Properties p = new Properties();
             p.load(r);
             String[] s = p.getProperty("settings").split(",");
-            bpm = Integer.parseInt(s[0]); swing = Integer.parseInt(s[1]);
-            bars = Integer.parseInt(s[2]); volume = Integer.parseInt(s[3]);
-            for (int t = 0; t < 6; t++) {
-                String[] v = p.getProperty("track" + t).split(",");
-                for (int i = 0; i < 64; i++) vel[t][i] = Float.parseFloat(v[i]);
+            bpm = Integer.parseInt(s[0]); swing = Integer.parseInt(s[1]); volume = Integer.parseInt(s[3]);
+            instrument = Integer.parseInt(p.getProperty("instrument", "0"));
+            boolean old = !p.containsKey("p0.bars");
+            for (int n = 0; n < (old ? 1 : PATTERNS); n++) {
+                String key = old ? "" : "p" + n + ".";
+                patBars[n] = Integer.parseInt(old ? s[2] : p.getProperty(key + "bars"));
+                for (int t = 0; t < 6; t++) {
+                    String[] v = p.getProperty(key + "track" + t).split(",");
+                    for (int i = 0; i < 64; i++) vels[n][t][i] = Float.parseFloat(v[i]);
+                }
+                for (String note : p.getProperty(key + "notes", "").split(";")) {
+                    if (note.isEmpty()) continue;
+                    String[] v = note.split(":");
+                    int k = Integer.parseInt(v[0]), at = Integer.parseInt(v[1]);
+                    lens[n][k][at] = Integer.parseInt(v[2]);
+                    nvels[n][k][at] = Float.parseFloat(v[3]);
+                }
+            }
+            bars = patBars[0];
+            for (int n = 0; n < PATTERNS; n++) {
+                String[] v = p.getProperty("song" + n, "").split(",");
+                for (int i = 0; i < Math.min(SONG, v.length); i++) arr[n][i] = v[i].equals("1");
             }
             for (int c = 0; c < CH; c++) {
                 String[] m = p.getProperty("mix" + c, "").split(",");
@@ -292,14 +403,6 @@ public class Engine {
                 for (int i = 0; i < 6; i++) mix[c][i] = Float.parseFloat(m[i]);
                 mute[c] = Boolean.parseBoolean(m[6]);
                 solo[c] = Boolean.parseBoolean(m[7]);
-            }
-            instrument = Integer.parseInt(p.getProperty("instrument", "0"));
-            for (String note : p.getProperty("notes", "").split(";")) {
-                if (note.isEmpty()) continue;
-                String[] n = note.split(":");
-                int pitch = Integer.parseInt(n[0]), start = Integer.parseInt(n[1]);
-                len[pitch][start] = Integer.parseInt(n[2]);
-                noteVel[pitch][start] = Float.parseFloat(n[3]);
             }
         } catch (IOException | RuntimeException e) {
             e.printStackTrace();

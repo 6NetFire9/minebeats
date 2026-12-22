@@ -10,7 +10,7 @@ public class StudioScreen extends Screen {
     private static final int[] COLORS = {0xFFFF5C6C, 0xFFFFA94D, 0xFFFFE066, 0xFF51CF66, 0xFF22B8CF, 0xFFB197FC};
     private final Engine engine;
     private int page;
-    private int view, mouseX, mouseY;
+    private int view, mouseX, mouseY, songPage;
     private record Slider(int x, int y, int w, int h, float[] values, int index) { }
     private final List<Slider> sliders = new ArrayList<>();
     private Slider active;
@@ -55,9 +55,10 @@ public class StudioScreen extends Screen {
         x = button(g, x, 20, engine.playing ? "Pauza" : "Play", engine.playing, engine::play);
         x = button(g, x, 20, "Stop", false, engine::stop);
         x = button(g, x, 20, "Metronom", engine.metro, () -> engine.metro = !engine.metro);
-        x = button(g, x, 20, "Eksport WAV", false, () -> status = engine.export());
+        x = x = button(g, x, 20, "Eksport WAV", false, () -> status = engine.export());
+        x = button(g, x, 20, "MIDI", false, () -> status = engine.exportMidi());
         x = button(g, x, 20, "Wyczysc takt", false, () -> {
-            if (view == 2) return;
+            if (view >= 2) return;
             if (view == 1) {
                 for (int[] row : engine.len)
                     for (int i = 0; i < 16; i++) row[page * 16 + i] = 0;
@@ -66,20 +67,30 @@ public class StudioScreen extends Screen {
             for (float[] track : engine.vel)
                 for (int i = 0; i < 16; i++) track[page * 16 + i] = 0;
         });
-        String[] tabs = {"Bebny", "Piano Roll", "Mikser"};
+        String[] tabs = {"Bebny", "Piano Roll", "Mikser", "Utwor"};
         int tx = 70;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             int tab = i;
             tx = button(g, tx, 3, tabs[i], view == i, () -> view = tab);
         }
+        button(g, tx + 6, 3, engine.songMode ? "Gra: utwor" : "Gra: pattern", false, () -> {
+            engine.stop();
+            engine.songMode = !engine.songMode;
+        });
 
         x = 6;
         x = stepper(g, x, "BPM " + engine.bpm, d -> engine.bpm = clamp(engine.bpm + d * 5, 40, 300));
         x = stepper(g, x, "Swing " + engine.swing, d -> engine.swing = clamp(engine.swing + d * 10, 0, 100));
         stepper(g, x, "Vol " + engine.volume, d -> engine.volume = clamp(engine.volume + d * 10, 0, 100));
         x = stepper(g, 6, 56, "Takty " + engine.bars, d -> engine.bars = clamp(engine.bars + d, 1, 4));
-        stepper(g, x + 8, 56, "Widok " + (page + 1), d -> page = clamp(page + d, 0, engine.bars - 1));
+        x = stepper(g, x + 8, 56, "Widok " + (page + 1), d -> page = clamp(page + d, 0, engine.bars - 1));
+        stepper(g, x + 8, 56, "Pattern " + (char) ('A' + engine.pat),
+                d -> engine.select(clamp(engine.pat + d, 0, Engine.PATTERNS - 1)));
 
+        if (view == 3) {
+            drawSong(g);
+            return;
+        }
         if (view == 2) {
             drawMixer(g);
             return;
@@ -98,7 +109,7 @@ public class StudioScreen extends Screen {
                 float v = engine.vel[t][index];
                 g.fill(sx, y, sx + c - 2, y + 18, i / 4 % 2 == 0 ? 0xFF3B4252 : 0xFF2C313D);
                 if (v > 0) g.fill(sx, y + 18 - Math.round(18 * v), sx + c - 2, y + 18, COLORS[t]);
-                if (engine.current == index) g.fill(sx, y, sx + c - 2, y + 18, 0x55FFFFFF);
+                if (!engine.songMode && engine.current == index) g.fill(sx, y, sx + c - 2, y + 18, 0x55FFFFFF);
                 if (mouseX >= sx && mouseX < sx + c && mouseY >= y && mouseY < y + 20) g.renderOutline(sx, y, c - 2, 18, 0xFFFFFFFF);
             }
         }
@@ -139,6 +150,22 @@ public class StudioScreen extends Screen {
         s.values[s.index] = (float) Math.max(0, Math.min(1, v));
     }
 
+    private void drawSong(GuiGraphics g) {
+        int c = cell(), first = songPage * 16;
+        for (int i = 0; i < 16; i += 4) g.drawString(font, String.valueOf(first + i + 1), 86 + i * c, 77, 0xFFADB5BD, false);
+        for (int n = 0; n < Engine.PATTERNS; n++) {
+            int y = 88 + n * 16, row = n;
+            button(g, 6, y, "Pattern " + (char) ('A' + n), engine.pat == n, () -> engine.select(row));
+            for (int i = 0; i < 16; i++) {
+                int sx = 86 + i * c, bar = first + i;
+                g.fill(sx, y, sx + c - 1, y + 14, engine.arr[n][bar] ? COLORS[n % COLORS.length] : i % 4 == 0 ? 0xFF3B4252 : 0xFF2C313D);
+                if (engine.songMode && engine.current >= 0 && engine.current / 16 == bar)
+                    g.fill(sx, y, sx + c - 1, y + 14, 0x55FFFFFF);
+            }
+        }
+        g.drawString(font, "Klik: klocek = 1 takt | scroll: dalsze takty | tryb: Gra: utwor", 6, height - 10, 0xFFADB5BD, false);
+    }
+
     private int rowHeight() { return Math.max(6, Math.min(12, (height - 86) / Engine.PITCHES)); }
 
     private int pitchAt(double my) {
@@ -147,7 +174,7 @@ public class StudioScreen extends Screen {
     }
 
     private void drawPiano(GuiGraphics g) {
-        button(g, 200, 56, Engine.INSTRUMENTS[engine.instrument], false,
+        button(g, 250, 56, Engine.INSTRUMENTS[engine.instrument], false,
                 () -> engine.instrument = (engine.instrument + 1) % Engine.INSTRUMENTS.length);
         int c = cell(), h = rowHeight();
         for (int p = 0; p < Engine.PITCHES; p++) {
@@ -163,7 +190,7 @@ public class StudioScreen extends Screen {
                     int alpha = (int) (80 + 175 * engine.noteVel[p][start]) << 24;
                     g.fill(sx - (start < index && i > 0 ? 1 : 0), y, sx + c - 1, y + h - 1, alpha | 0x20C997);
                 }
-                if (engine.current == index) g.fill(sx, y, sx + c - 1, y + h - 1, 0x33FFFFFF);
+                if (!engine.songMode && engine.current == index) g.fill(sx, y, sx + c - 1, y + h - 1, 0x33FFFFFF);
             }
         }
         g.drawString(font, "Ciagnij: ruch | Shift: dlugosc | PPM: usun | scroll: velocity", 6, height - 10, 0xFFADB5BD, false);
@@ -255,6 +282,12 @@ public class StudioScreen extends Screen {
                 return true;
             }
         }
+        if (view == 3) {
+            int i = (int) Math.floor((mx - 86) / cell()), n = (int) Math.floor((my - 88) / 16);
+            if (i >= 0 && i < 16 && n >= 0 && n < Engine.PATTERNS)
+                engine.arr[n][songPage * 16 + i] = !engine.arr[n][songPage * 16 + i];
+            return true;
+        }
         if (view == 2) {
             for (Slider sl : sliders)
                 if (mx >= sl.x && mx < sl.x + sl.w && my >= sl.y && my < sl.y + sl.h) {
@@ -277,6 +310,10 @@ public class StudioScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double delta) {
+        if (view == 3) {
+            songPage = clamp(songPage - (int) Math.signum(delta), 0, Engine.SONG / 16 - 1);
+            return true;
+        }
         if (view == 2) return false;
         if (view == 1) {
             int p = pitchAt(my), at = stepAt(mx);
