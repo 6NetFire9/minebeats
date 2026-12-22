@@ -10,7 +10,10 @@ public class StudioScreen extends Screen {
     private static final int[] COLORS = {0xFFFF5C6C, 0xFFFFA94D, 0xFFFFE066, 0xFF51CF66, 0xFF22B8CF, 0xFFB197FC};
     private final Engine engine;
     private int page;
-    private boolean piano;
+    private int view, mouseX, mouseY;
+    private record Slider(int x, int y, int w, int h, float[] values, int index) { }
+    private final List<Slider> sliders = new ArrayList<>();
+    private Slider active;
     private int dragPitch = -1, dragStart, dragOffset;
     private boolean resizing;
     private String status = "LPM: krok | scroll: velocity | spacja: play";
@@ -27,7 +30,7 @@ public class StudioScreen extends Screen {
 
     private int button(GuiGraphics g, int x, int y, String text, boolean on, Runnable action) {
         int w = font.width(text) + 8;
-        g.fill(x, y, x + w, y + 14, on ? 0xFF12B886 : 0xFF343A46);
+        g.fill(x, y, x + w, y + 14, on ? 0xFF12B886 : mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + 14 ? 0xFF4C566A : 0xFF343A46);
         g.drawString(font, text, x + 4, y + 3, 0xFFFFFFFF, false);
         buttons.add(new Button(x, y, w, action));
         return x + w + 3;
@@ -38,7 +41,13 @@ public class StudioScreen extends Screen {
     @Override
     public void render(GuiGraphics g, int mx, int my, float partial) {
         buttons.clear();
+        sliders.clear();
+        mouseX = mx;
+        mouseY = my;
         g.fill(0, 0, width, height, 0xFF15171E);
+        g.fill(0, 0, width, 72, 0xFF1F2430);
+        g.fill(0, 72, width, 73, 0xFF20C997);
+        g.fill(0, height - 12, width, height, 0xFF1F2430);
         g.drawString(font, "MINEBEATS", 6, 6, 0xFF20C997, false);
         page = Math.min(page, engine.bars - 1);
 
@@ -48,7 +57,8 @@ public class StudioScreen extends Screen {
         x = button(g, x, 20, "Metronom", engine.metro, () -> engine.metro = !engine.metro);
         x = button(g, x, 20, "Eksport WAV", false, () -> status = engine.export());
         x = button(g, x, 20, "Wyczysc takt", false, () -> {
-            if (piano) {
+            if (view == 2) return;
+            if (view == 1) {
                 for (int[] row : engine.len)
                     for (int i = 0; i < 16; i++) row[page * 16 + i] = 0;
                 return;
@@ -56,7 +66,12 @@ public class StudioScreen extends Screen {
             for (float[] track : engine.vel)
                 for (int i = 0; i < 16; i++) track[page * 16 + i] = 0;
         });
-        button(g, x, 20, piano ? "Bebny" : "Piano Roll", true, () -> piano = !piano);
+        String[] tabs = {"Bebny", "Piano Roll", "Mikser"};
+        int tx = 70;
+        for (int i = 0; i < 3; i++) {
+            int tab = i;
+            tx = button(g, tx, 3, tabs[i], view == i, () -> view = tab);
+        }
 
         x = 6;
         x = stepper(g, x, "BPM " + engine.bpm, d -> engine.bpm = clamp(engine.bpm + d * 5, 40, 300));
@@ -65,7 +80,11 @@ public class StudioScreen extends Screen {
         x = stepper(g, 6, 56, "Takty " + engine.bars, d -> engine.bars = clamp(engine.bars + d, 1, 4));
         stepper(g, x + 8, 56, "Widok " + (page + 1), d -> page = clamp(page + d, 0, engine.bars - 1));
 
-        if (piano) {
+        if (view == 2) {
+            drawMixer(g);
+            return;
+        }
+        if (view == 1) {
             drawPiano(g);
             return;
         }
@@ -80,9 +99,44 @@ public class StudioScreen extends Screen {
                 g.fill(sx, y, sx + c - 2, y + 18, i / 4 % 2 == 0 ? 0xFF3B4252 : 0xFF2C313D);
                 if (v > 0) g.fill(sx, y + 18 - Math.round(18 * v), sx + c - 2, y + 18, COLORS[t]);
                 if (engine.current == index) g.fill(sx, y, sx + c - 2, y + 18, 0x55FFFFFF);
+                if (mouseX >= sx && mouseX < sx + c && mouseY >= y && mouseY < y + 20) g.renderOutline(sx, y, c - 2, 18, 0xFFFFFFFF);
             }
         }
-        g.drawString(font, status, 6, 200, 0xFFADB5BD, false);
+        g.drawString(font, status, 6, height - 10, 0xFFADB5BD, false);
+    }
+
+    private void slider(GuiGraphics g, int x, int y, int w, int h, float[] values, int index, int color) {
+        g.fill(x, y, x + w, y + h, 0xFF0E1015);
+        if (h > w) g.fill(x, y + h - Math.round(h * values[index]), x + w, y + h, color);
+        else g.fill(x, y, x + Math.round(w * values[index]), y + h, color);
+        sliders.add(new Slider(x, y, w, h, values, index));
+    }
+
+    private void drawMixer(GuiGraphics g) {
+        int w = Math.min(64, (width - 12) / Engine.CH);
+        for (int c = 0; c < Engine.CH; c++) {
+            int x = 6 + c * w, channel = c;
+            int color = c < 6 ? COLORS[c] : 0xFF20C997;
+            g.fill(x, 76, x + w - 3, height - 14, 0xFF232834);
+            g.fill(x, 76, x + w - 3, 78, color);
+            g.drawString(font, font.plainSubstrByWidth(c < 6 ? Engine.NAMES[c] : "Melodia", w - 6), x + 2, 81, 0xFFFFFFFF, false);
+            int next = button(g, x + 2, 91, "M", engine.mute[c], () -> engine.mute[channel] = !engine.mute[channel]);
+            button(g, next, 91, "S", engine.solo[c], () -> engine.solo[channel] = !engine.solo[channel]);
+            slider(g, x + 6, 108, 10, 42, engine.mix[c], 0, color);
+            int level = Math.round(42 * Math.min(1, engine.meter[c]));
+            g.fill(x + 22, 150 - level, x + 27, 150, level > 36 ? 0xFFFF5C6C : 0xFF51CF66);
+            for (int i = 1; i < 6; i++) {
+                int y = 153 + (i - 1) * 13;
+                slider(g, x + 2, y, w - 7, 11, engine.mix[c], i, 0xFF495774);
+                g.drawString(font, Engine.PARAMS[i], x + 4, y + 2, 0xFFFFFFFF, false);
+            }
+        }
+    }
+
+    private void slide(double mx, double my) {
+        Slider s = active;
+        double v = s.h > s.w ? (s.y + s.h - my) / s.h : (mx - s.x) / s.w;
+        s.values[s.index] = (float) Math.max(0, Math.min(1, v));
     }
 
     private int rowHeight() { return Math.max(6, Math.min(12, (height - 86) / Engine.PITCHES)); }
@@ -112,8 +166,7 @@ public class StudioScreen extends Screen {
                 if (engine.current == index) g.fill(sx, y, sx + c - 1, y + h - 1, 0x33FFFFFF);
             }
         }
-        g.drawString(font, "Przeciagnij: dlugosc/ruch | Shift: dlugosc | PPM: usun | scroll: velocity",
-                6, height - 9, 0xFFADB5BD, false);
+        g.drawString(font, "Ciagnij: ruch | Shift: dlugosc | PPM: usun | scroll: velocity", 6, height - 10, 0xFFADB5BD, false);
     }
 
     private void pianoClick(double mx, double my, int mouse) {
@@ -141,7 +194,11 @@ public class StudioScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double mx, double my, int mouse, double dx, double dy) {
-        if (!piano || dragPitch < 0) return false;
+        if (active != null) {
+            slide(mx, my);
+            return true;
+        }
+        if (view != 1 || dragPitch < 0) return false;
         int s = stepAt(mx), p = pitchAt(my);
         if (s < 0) return true;
         if (resizing) {
@@ -164,6 +221,7 @@ public class StudioScreen extends Screen {
     @Override
     public boolean mouseReleased(double mx, double my, int mouse) {
         dragPitch = -1;
+        active = null;
         return super.mouseReleased(mx, my, mouse);
     }
 
@@ -197,7 +255,15 @@ public class StudioScreen extends Screen {
                 return true;
             }
         }
-        if (piano) {
+        if (view == 2) {
+            for (Slider sl : sliders)
+                if (mx >= sl.x && mx < sl.x + sl.w && my >= sl.y && my < sl.y + sl.h) {
+                    active = sl;
+                    slide(mx, my);
+                }
+            return true;
+        }
+        if (view == 1) {
             pianoClick(mx, my, mouse);
             return true;
         }
@@ -211,7 +277,8 @@ public class StudioScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double delta) {
-        if (piano) {
+        if (view == 2) return false;
+        if (view == 1) {
             int p = pitchAt(my), at = stepAt(mx);
             int start = p < 0 || at < 0 ? -1 : engine.noteAt(p, at);
             if (start < 0) return false;
